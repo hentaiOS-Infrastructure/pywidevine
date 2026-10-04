@@ -40,10 +40,10 @@ dependencies = [
 serve = ["aiohttp~=3.13.1"]
 
 [project.urls]
-Repository = "https://github.com/devine-dl/pywidevine"
-Issues = "https://github.com/devine-dl/pywidevine/issues"
-Discussions = "https://github.com/devine-dl/pywidevine/discussions"
-Changelog = "https://github.com/devine-dl/pywidevine/blob/master/CHANGELOG.md"
+Repository = "https://github.com/hentaiOS-Infrastructure/pywidevine"
+Issues = "https://github.com/hentaiOS-Infrastructure/pywidevine/issues"
+Discussions = "https://github.com/hentaiOS-Infrastructure/pywidevine/discussions"
+Changelog = "https://github.com/hentaiOS-Infrastructure/pywidevine/blob/master/CHANGELOG.md"
 
 [project.scripts]
 pywidevine = "pywidevine.main:main"

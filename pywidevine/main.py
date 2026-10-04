@@ -167,7 +167,7 @@ def test(ctx: click.Context, device: Path, privacy: bool) -> None:
 @click.option("-t", "--type", "type_", type=click.Choice([x.name for x in DeviceTypes], case_sensitive=False),
               required=True, help="Device Type")
 @click.option("-l", "--level", type=click.IntRange(1, 3), required=True, help="Device Security Level")
-@click.option("-k", "--key", type=Path, required=True, help="Device RSA Private Key in PEM or DER format")
+@click.option("-k", "--key", type=Path, required=True, help="Device RSA or EC Private Key in PEM or DER format")
 @click.option("-c", "--client_id", type=Path, required=True, help="Widevine ClientIdentification Blob file")
 @click.option("-v", "--vmp", type=Path, default=None, help="Widevine FileHashes Blob file")
 @click.option("-o", "--output", type=Path, default=None, help="Output Path or Directory")
@@ -182,7 +182,7 @@ def create_device(
     output: Optional[Path] = None
 ) -> None:
     """
-    Create a Widevine Device (.wvd) file from an RSA Private Key (PEM or DER) and Client ID Blob.
+    Create a Widevine Device (.wvd) file from an RSA or EC Private Key (PEM or DER) and Client ID Blob.
     Optionally also a VMP (Verified Media Path) Blob, which will be stored in the Client ID.
     """
     if not key.is_file():
@@ -244,7 +244,7 @@ def create_device(
     log.info(" + System ID: %s", device.system_id)
     log.info(" + Security Level: %s", device.security_level)
     log.info(" + Flags: %s", device.flags)
-    log.info(" + Private Key: %s (%s bit)", bool(device.private_key), device.private_key.size_in_bits())
+    log.info(" + Private Key: %s %s (%s bit)", bool(device.private_key), device.private_key.__class__.__name__, device.private_key.size_in_bits())
     log.info(" + Client ID: %s (%s bytes)", bool(device.client_id), len(device.client_id.SerializeToString()))
     if device.client_id.vmp_data:
         file_hashes_ = FileHashes()
@@ -261,7 +261,7 @@ def create_device(
 @click.pass_context
 def export_device(ctx: click.Context, wvd_path: Path, out_dir: Optional[Path] = None) -> None:
     """
-    Export a Widevine Device (.wvd) file to an RSA Private Key (PEM and DER) and Client ID Blob.
+    Export a Widevine Device (.wvd) file to an RSA or EC Private Key (PEM and DER) and Client ID Blob.
     Optionally also a VMP (Verified Media Path) Blob, which will be stored in the Client ID.
 
     If an output directory is not specified, it will be stored in the current working directory.
@@ -308,13 +308,8 @@ def export_device(ctx: click.Context, wvd_path: Path, out_dir: Optional[Path] = 
 
     if device.private_key:
         private_key_path = out_path / "private_key.pem"
-        private_key_path.write_text(
-            data=device.private_key.export_key().decode(),
-            encoding="utf8"
-        )
-        private_key_path.with_suffix(".der").write_bytes(
-            device.private_key.export_key(format="DER")
-        )
+        private_key_path.write_bytes(device.export_private_key("PEM"))
+        private_key_path.with_suffix(".der").write_bytes(device.export_private_key("DER"))
         log.info("Exported Private Key as private_key.der and private_key.pem")
     else:
         log.warning("No Private Key available")

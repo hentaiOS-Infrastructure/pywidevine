@@ -11,7 +11,7 @@ from construct import Enum as CEnum
 from construct import Int8ub, Int16ub
 from construct import Optional as COptional
 from construct import Padded, Padding, Struct, this
-from Crypto.PublicKey import RSA
+from Crypto.PublicKey import ECC, RSA
 from google.protobuf.message import DecodeError
 
 from pywidevine.license_protocol_pb2 import ClientIdentification, DrmCertificate, FileHashes, SignedDrmCertificate
@@ -105,7 +105,15 @@ class Device:
         self.type = DeviceTypes[type_] if isinstance(type_, str) else type_
         self.security_level = security_level
         self.flags = flags or {}
-        self.private_key = RSA.importKey(private_key)
+        try:
+            self.private_key = RSA.import_key(private_key)
+        except (IndexError, TypeError, ValueError):
+            try:
+                self.private_key = ECC.import_key(private_key)
+            except (IndexError, TypeError, ValueError) as e:
+                raise ValueError("Private Key is not a supported RSA or EC key") from e
+        if not self.private_key.has_private():
+            raise ValueError("Private Key does not contain private key material")
         self.client_id = ClientIdentification()
         try:
             self.client_id.ParseFromString(client_id)
@@ -148,6 +156,10 @@ class Device:
             items=", ".join([f"{k}={repr(v)}" for k, v in self.__dict__.items()])
         )
 
+    def export_private_key(self, format_: str = "DER") -> bytes:
+        private_key = self.private_key.export_key(format=format_)
+        return private_key.encode() if isinstance(private_key, str) else private_key
+
     @classmethod
     def loads(cls, data: Union[bytes, str]) -> Device:
         if isinstance(data, str):
@@ -164,7 +176,7 @@ class Device:
             return cls(**cls.supported_structure.parse_stream(f))
 
     def dumps(self) -> bytes:
-        private_key = self.private_key.export_key("DER") if self.private_key else None
+        private_key = self.export_private_key("DER") if self.private_key else None
         return self.supported_structure.build(dict(
             version=2,
             type_=self.type.value,

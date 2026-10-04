@@ -12,9 +12,10 @@ from uuid import UUID
 
 from Crypto.Cipher import AES, PKCS1_OAEP
 from Crypto.Hash import CMAC, HMAC, SHA1, SHA256
-from Crypto.PublicKey import RSA
+from Crypto.Protocol import DH
+from Crypto.PublicKey import ECC, RSA
 from Crypto.Random import get_random_bytes
-from Crypto.Signature import pss
+from Crypto.Signature import DSS, pss
 from Crypto.Util import Padding
 from google.protobuf.message import DecodeError
 
@@ -83,7 +84,7 @@ class Cdm:
         system_id: int,
         security_level: int,
         client_id: ClientIdentification,
-        rsa_key: RSA.RsaKey
+        rsa_key: Union[RSA.RsaKey, ECC.EccKey]
     ):
         """Initialize a Widevine Content Decryption Module (CDM)."""
         if not device_type:
@@ -109,17 +110,26 @@ class Cdm:
             raise TypeError(f"Expected client_id to be a {ClientIdentification} not {client_id!r}")
 
         if not rsa_key:
-            raise ValueError("RSA Key must be provided")
-        if not isinstance(rsa_key, RSA.RsaKey):
-            raise TypeError(f"Expected rsa_key to be a {RSA.RsaKey} not {rsa_key!r}")
+            raise ValueError("Device Key must be provided")
+        if not isinstance(rsa_key, (RSA.RsaKey, ECC.EccKey)):
+            raise TypeError(f"Expected rsa_key to be an RSA or EC private key, not {rsa_key!r}")
+        if not rsa_key.has_private():
+            raise ValueError("Device Key does not contain private key material")
+        if isinstance(rsa_key, ECC.EccKey) and rsa_key.curve != "NIST P-256":
+            raise ValueError(f"Unsupported EC curve {rsa_key.curve}; expected NIST P-256")
 
         self.device_type = device_type
         self.system_id = system_id
         self.security_level = security_level
         self.__client_id = client_id
 
-        self.__signer = pss.new(rsa_key)
-        self.__decrypter = PKCS1_OAEP.new(rsa_key)
+        self.__device_key = rsa_key
+        if isinstance(rsa_key, RSA.RsaKey):
+            self.__signer = pss.new(rsa_key)
+            self.__decrypter = PKCS1_OAEP.new(rsa_key)
+        else:
+            self.__signer = DSS.new(rsa_key, "fips-186-3", encoding="der")
+            self.__decrypter = None
 
         self.__sessions: dict[bytes, Session] = {}
 
@@ -356,10 +366,11 @@ class Cdm:
             key_control_nonce=random.randrange(1, 2 ** 31),
         ).SerializeToString()
 
+        digest = SHA1.new(license_request) if isinstance(self.__device_key, RSA.RsaKey) else SHA256.new(license_request)
         signed_license_request = SignedMessage(
             type="LICENSE_REQUEST",
             msg=license_request,
-            signature=self.__signer.sign(SHA1.new(license_request))
+            signature=self.__signer.sign(digest)
         ).SerializeToString()
 
         session.context[request_id] = self.derive_context(license_request)
@@ -427,10 +438,24 @@ class Cdm:
         if not context:
             raise InvalidContext("Cannot parse a license message without first making a license request")
 
-        enc_key, mac_key_server, _ = self.derive_keys(
-            *context,
-            key=self.__decrypter.decrypt(license_message.session_key)
-        )
+        if license_message.session_key_type == SignedMessage.SessionKeyType.Value("EPHERMERAL_ECC_PUBLIC_KEY"):
+            if not isinstance(self.__device_key, ECC.EccKey):
+                raise InvalidLicenseMessage("License requires an EC device key")
+            try:
+                ephemeral_key = ECC.import_key(license_message.session_key)
+                session_key = DH.key_agreement(
+                    static_priv=self.__device_key,
+                    eph_pub=ephemeral_key,
+                    kdf=lambda secret: secret,
+                )
+            except (IndexError, TypeError, ValueError) as e:
+                raise InvalidLicenseMessage(f"Could not derive EC session key, {e}") from e
+        else:
+            if self.__decrypter is None:
+                raise InvalidLicenseMessage("License requires an RSA device key")
+            session_key = self.__decrypter.decrypt(license_message.session_key)
+
+        enc_key, mac_key_server, _ = self.derive_keys(*context, key=session_key)
 
         # 1. Explicitly use the original `license_message.msg` instead of a re-serializing from `licence`
         #    as some differences may end up in the output due to differences in the proto schema
