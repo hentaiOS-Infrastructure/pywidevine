@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Support P-256 EC private keys in Widevine Device files.
 - Sign license requests with ECDSA/SHA-256 and derive EC license session keys with ECDH.
+- Verify RSA and ECDSA service certificate chains from the Widevine root certificate.
+- Reject ECC service certificates in Privacy Mode because the protocol uses RSA-OAEP for key encryption.
 
 ## [1.9.0] - 2025-12-22
 

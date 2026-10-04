@@ -6,15 +6,12 @@ import re
 from typing import Optional, Union
 
 import requests
-from Crypto.Hash import SHA1
 from Crypto.PublicKey import RSA
-from Crypto.Signature import pss
 from google.protobuf.message import DecodeError
 
 from pywidevine.cdm import Cdm
 from pywidevine.device import Device, DeviceTypes
-from pywidevine.exceptions import (DeviceMismatch, InvalidInitData, InvalidLicenseMessage, InvalidLicenseType,
-                                   SignatureMismatch)
+from pywidevine.exceptions import DeviceMismatch, InvalidInitData, InvalidLicenseMessage, InvalidLicenseType
 from pywidevine.key import Key
 from pywidevine.license_protocol_pb2 import (ClientIdentification, License, LicenseType, SignedDrmCertificate,
                                              SignedMessage)
@@ -169,15 +166,7 @@ class RemoteCdm(Cdm):
             # could be a direct unsigned DrmCertificate, but reject those anyway
             raise DecodeError(f"Could not parse certificate as a SignedDrmCertificate, {e}")
 
-        try:
-            pss. \
-                new(RSA.import_key(self.root_cert.public_key)). \
-                verify(
-                    msg_hash=SHA1.new(signed_drm_certificate.drm_certificate),
-                    signature=signed_drm_certificate.signature
-                )
-        except (ValueError, TypeError):
-            raise SignatureMismatch("Signature Mismatch on SignedDrmCertificate, rejecting certificate")
+        self.verify_drm_certificate(signed_drm_certificate)
 
         return signed_drm_certificate
 

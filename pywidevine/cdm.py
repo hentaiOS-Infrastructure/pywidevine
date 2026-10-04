@@ -11,7 +11,7 @@ from typing import Any, Optional, Union
 from uuid import UUID
 
 from Crypto.Cipher import AES, PKCS1_OAEP
-from Crypto.Hash import CMAC, HMAC, SHA1, SHA256
+from Crypto.Hash import CMAC, HMAC, SHA1, SHA256, SHA384
 from Crypto.Protocol import DH
 from Crypto.PublicKey import ECC, RSA
 from Crypto.Random import get_random_bytes
@@ -24,8 +24,8 @@ from pywidevine.exceptions import (InvalidContext, InvalidInitData, InvalidLicen
                                    InvalidSession, NoKeysLoaded, SignatureMismatch, TooManySessions)
 from pywidevine.key import Key
 from pywidevine.license_protocol_pb2 import (ClientIdentification, DrmCertificate, EncryptedClientIdentification,
-                                             License, LicenseRequest, LicenseType, SignedDrmCertificate,
-                                             SignedMessage)
+                                             HashAlgorithmProto, License, LicenseRequest, LicenseType,
+                                             SignedDrmCertificate, SignedMessage)
 from pywidevine.pssh import PSSH
 from pywidevine.session import Session
 from pywidevine.utils import get_binary_path
@@ -77,6 +77,7 @@ class Cdm:
     root_cert.ParseFromString(root_signed_cert.drm_certificate)
 
     MAX_NUM_OF_SESSIONS = 16
+    MAX_SIGNER_CHAIN_DEPTH = 4
 
     def __init__(
         self,
@@ -248,15 +249,7 @@ class Cdm:
             # could be a direct unsigned DrmCertificate, but reject those anyway
             raise DecodeError(f"Could not parse certificate as a SignedDrmCertificate, {e}")
 
-        try:
-            pss. \
-                new(RSA.import_key(self.root_cert.public_key)). \
-                verify(
-                    msg_hash=SHA1.new(signed_drm_certificate.drm_certificate),
-                    signature=signed_drm_certificate.signature
-                )
-        except (ValueError, TypeError):
-            raise SignatureMismatch("Signature Mismatch on SignedDrmCertificate, rejecting certificate")
+        self.verify_drm_certificate(signed_drm_certificate)
 
         try:
             drm_certificate.ParseFromString(signed_drm_certificate.drm_certificate)
@@ -615,6 +608,12 @@ class Cdm:
         if not isinstance(service_certificate, DrmCertificate):
             raise ValueError(f"Expecting Service Certificate to be a DrmCertificate, not {service_certificate!r}")
 
+        if service_certificate.algorithm != DrmCertificate.Algorithm.Value("RSA"):
+            raise ValueError(
+                "Privacy Mode requires an RSA Service Certificate, "
+                "ECC Service Certificates do not support RSA-OAEP key encryption"
+            )
+
         encrypted_client_id = EncryptedClientIdentification(
             provider_id=service_certificate.provider_id,
             service_certificate_serial_number=service_certificate.serial_number,
@@ -628,6 +627,99 @@ class Cdm:
         )
 
         return encrypted_client_id
+
+    @staticmethod
+    def verify_drm_certificate(
+        signed_drm_certificate: SignedDrmCertificate,
+        depth: int = 0
+    ) -> None:
+        """
+        Verify the Signature of a SignedDrmCertificate.
+
+        The certificate is verified against the certificate of its embedded
+        signer, which is itself verified the same way, up to the Widevine
+        Root Certificate (the trust anchor).
+
+        Raises:
+            DecodeError: If the certificate of an embedded signer could not
+                be parsed as a DrmCertificate.
+            SignatureMismatch: If the Signature could not be verified.
+        """
+        if depth > Cdm.MAX_SIGNER_CHAIN_DEPTH:
+            raise SignatureMismatch("Signer chain of the SignedDrmCertificate is too deep, rejecting certificate")
+
+        signer = signed_drm_certificate.signer
+        if signer.drm_certificate:
+            Cdm.verify_drm_certificate(signer, depth=depth + 1)
+            verifier = DrmCertificate()
+            try:
+                verifier.ParseFromString(signer.drm_certificate)
+                if verifier.SerializeToString() != signer.drm_certificate:
+                    raise DecodeError("partial parse")
+            except DecodeError as e:
+                raise DecodeError(
+                    f"Could not parse the signer of the SignedDrmCertificate as a DrmCertificate, {e}"
+                )
+        else:
+            verifier = Cdm.root_cert
+
+        Cdm._verify_signature(signed_drm_certificate, verifier)
+
+    @staticmethod
+    def _verify_signature(
+        signed_drm_certificate: SignedDrmCertificate,
+        verifier: DrmCertificate
+    ) -> None:
+        """
+        Verify the Signature of a SignedDrmCertificate against a specific
+        verifier certificate.
+
+        The signature scheme is determined by the algorithm of the verifier
+        certificate (RSA-PSS or ECDSA) and the hash by the hash_algorithm
+        field of the SignedDrmCertificate (SHA-256 for ECC and SHA-1
+        otherwise, when unspecified).
+
+        Raises:
+            SignatureMismatch: If the Signature could not be verified.
+        """
+        ecc_algorithms = (
+            DrmCertificate.Algorithm.Value("ECC_SECP256R1"),
+            DrmCertificate.Algorithm.Value("ECC_SECP384R1"),
+            DrmCertificate.Algorithm.Value("ECC_SECP521R1")
+        )
+
+        try:
+            if verifier.algorithm == DrmCertificate.Algorithm.Value("RSA"):
+                rsa_key = RSA.import_key(verifier.public_key)
+                scheme: Any = pss.new(rsa_key)
+            elif verifier.algorithm in ecc_algorithms:
+                ecc_key = ECC.import_key(verifier.public_key)
+                scheme = DSS.new(ecc_key, "fips-186-3", encoding="der")
+            else:
+                raise SignatureMismatch(
+                    f"Cannot verify SignedDrmCertificate, unsupported signer algorithm {verifier.algorithm}"
+                )
+        except (IndexError, TypeError, ValueError) as e:
+            raise SignatureMismatch(f"Could not import the public key of the signer certificate, {e}") from e
+
+        if signed_drm_certificate.hash_algorithm == HashAlgorithmProto.Value("HASH_ALGORITHM_SHA_1"):
+            hasher: Any = SHA1
+        elif signed_drm_certificate.hash_algorithm == HashAlgorithmProto.Value("HASH_ALGORITHM_SHA_256"):
+            hasher = SHA256
+        elif signed_drm_certificate.hash_algorithm == HashAlgorithmProto.Value("HASH_ALGORITHM_SHA_384"):
+            hasher = SHA384
+        elif verifier.algorithm in ecc_algorithms:
+            hasher = SHA256
+        else:
+            hasher = SHA1
+
+        try:
+            scheme.verify(
+                hasher.new(signed_drm_certificate.drm_certificate),
+                signed_drm_certificate.signature
+            )
+        except (ValueError, TypeError):
+            raise SignatureMismatch("Signature Mismatch on SignedDrmCertificate, rejecting certificate")
 
     @staticmethod
     def derive_context(message: bytes) -> tuple[bytes, bytes]:
