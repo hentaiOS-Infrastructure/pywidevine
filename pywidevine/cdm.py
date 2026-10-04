@@ -448,7 +448,7 @@ class Cdm:
                 session_key = DH.key_agreement(
                     static_priv=self.__device_key,
                     eph_pub=ephemeral_key,
-                    kdf=lambda secret: secret,
+                    kdf=lambda secret: SHA256.new(secret).digest(),
                 )
             except (IndexError, TypeError, ValueError) as e:
                 raise InvalidLicenseMessage(f"Could not derive EC session key, {e}") from e
