@@ -244,7 +244,7 @@ def create_device(
     log.info(" + System ID: %s", device.system_id)
     log.info(" + Security Level: %s", device.security_level)
     log.info(" + Flags: %s", device.flags)
-    log.info(" + Private Key: %s %s (%s bit)", bool(device.private_key), device.private_key.__class__.__name__, device.private_key.size_in_bits())
+    log.info(" + Private Key: %s %s (%s bit)", bool(device.private_key), device.private_key.__class__.__name__, device.private_key_size)
     log.info(" + Client ID: %s (%s bytes)", bool(device.client_id), len(device.client_id.SerializeToString()))
     if device.client_id.vmp_data:
         file_hashes_ = FileHashes()

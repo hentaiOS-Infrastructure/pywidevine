@@ -4,7 +4,7 @@ import base64
 import logging
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from construct import BitStruct, Bytes, Const, ConstructError, Container
 from construct import Enum as CEnum
@@ -105,15 +105,17 @@ class Device:
         self.type = DeviceTypes[type_] if isinstance(type_, str) else type_
         self.security_level = security_level
         self.flags = flags or {}
+        imported_key: Union[RSA.RsaKey, ECC.EccKey]
         try:
-            self.private_key = RSA.import_key(private_key)
+            imported_key = RSA.import_key(private_key)
         except (IndexError, TypeError, ValueError):
             try:
-                self.private_key = ECC.import_key(private_key)
+                imported_key = ECC.import_key(private_key)
             except (IndexError, TypeError, ValueError) as e:
                 raise ValueError("Private Key is not a supported RSA or EC key") from e
-        if not self.private_key.has_private():
+        if not imported_key.has_private():
             raise ValueError("Private Key does not contain private key material")
+        self.private_key = imported_key
         self.client_id = ClientIdentification()
         try:
             self.client_id.ParseFromString(client_id)
@@ -156,9 +158,19 @@ class Device:
             items=", ".join([f"{k}={repr(v)}" for k, v in self.__dict__.items()])
         )
 
-    def export_private_key(self, format_: str = "DER") -> bytes:
-        private_key = self.private_key.export_key(format=format_)
-        return private_key.encode() if isinstance(private_key, str) else private_key
+    @property
+    def private_key_size(self) -> int:
+        if isinstance(self.private_key, RSA.RsaKey):
+            return self.private_key.size_in_bits()
+        return self.private_key.pointQ.size_in_bits()
+
+    def export_private_key(self, format_: Literal["DER", "PEM"] = "DER") -> bytes:
+        if isinstance(self.private_key, RSA.RsaKey):
+            private_key = self.private_key.export_key(format=format_)
+            return private_key.encode() if isinstance(private_key, str) else private_key
+        if format_ == "DER":
+            return self.private_key.export_key(format="DER")
+        return self.private_key.export_key(format="PEM").encode()
 
     @classmethod
     def loads(cls, data: Union[bytes, str]) -> Device:

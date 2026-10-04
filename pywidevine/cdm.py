@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Union
 from uuid import UUID
 
 from Crypto.Cipher import AES, PKCS1_OAEP
@@ -124,6 +124,8 @@ class Cdm:
         self.__client_id = client_id
 
         self.__device_key = rsa_key
+        self.__signer: Any
+        self.__decrypter: Any
         if isinstance(rsa_key, RSA.RsaKey):
             self.__signer = pss.new(rsa_key)
             self.__decrypter = PKCS1_OAEP.new(rsa_key)
